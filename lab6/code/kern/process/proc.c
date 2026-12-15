@@ -107,7 +107,7 @@ void proc_run(struct proc_struct *proc)
 }
 
 // lab5 function2 2412267 update alloc_proc
-// lab6 function1-1 YOUR CODE update alloc_proc
+//lab6 function1-1 2414067 update alloc_proc
 static struct proc_struct *alloc_proc(void)
 {
     struct proc_struct *proc = kmalloc(sizeof(*proc));
@@ -119,6 +119,14 @@ static struct proc_struct *alloc_proc(void)
         proc->pgdir = boot_pgdir_pa;
         list_init(&proc->list_link);
         list_init(&proc->hash_link);
+
+        // A new process owns neither a queue slot nor a time slice until wakeup.
+        proc->rq = NULL;
+        list_init(&proc->run_link);
+        proc->time_slice = 0;
+        skew_heap_init(&proc->lab6_run_pool);
+        proc->lab6_stride = 0;
+        proc->lab6_priority = 1;
     }
     return proc;
 }
