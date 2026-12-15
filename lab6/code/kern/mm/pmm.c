@@ -87,7 +87,41 @@ size_t nr_free_pages(void)
     return ret;
 }
 
-//lab2 请补充你在lab2中的代码
+//lab2: 2414067
+static void page_init(void)
+{
+    uintptr_t base = get_memory_base();
+    uintptr_t size = get_memory_size();
+    assert(base == DRAM_BASE && size > 0 && size <= (uintptr_t)-1 - base);
+    va_pa_offset = PHYSICAL_MEMORY_OFFSET;
+    uintptr_t detected_end = base + size;
+    /* 启动框架只承诺 KERNBASE～KERNTOP 的内存窗口，避免超出该上界。 */
+    uintptr_t limit = KERNTOP - va_pa_offset;
+    uintptr_t maxpa = ROUNDDOWN(detected_end < limit ? detected_end : limit, PGSIZE);
+    assert(maxpa > base);
+    npage = maxpa / PGSIZE;
+
+    extern char end[];
+    pages = (struct Page *)ROUNDUP((uintptr_t)end, PGSIZE);
+    uintptr_t desc_pa = PADDR(pages);
+    size_t count = npage - nbase;
+    assert(desc_pa >= KERNBASE - va_pa_offset && desc_pa < maxpa);
+    assert(count <= (maxpa - desc_pa) / sizeof(struct Page));
+    memset(pages, 0, count * sizeof(struct Page));
+    for (size_t i = 0; i < count; ++i)
+    {
+        SetPageReserved(pages + i);
+        list_init(&pages[i].page_link);
+    }
+    uintptr_t freemem = ROUNDUP(desc_pa + count * sizeof(struct Page), PGSIZE);
+    assert(freemem < maxpa);
+    cprintf("physical memory: [0x%016lx, 0x%016lx)\n", base, maxpa);
+    cprintf("Page descriptors: [0x%016lx, 0x%016lx), sizeof(Page)=%lu\n",
+            desc_pa, desc_pa + count * sizeof(struct Page), sizeof(struct Page));
+    cprintf("free memory: [0x%016lx, 0x%016lx), pages=%lu\n",
+            freemem, maxpa, (maxpa - freemem) / PGSIZE);
+    init_memmap(pa2page(freemem), (maxpa - freemem) / PGSIZE);
+}
 
 // boot_map_segment - setup&enable the paging mechanism
 // parameters

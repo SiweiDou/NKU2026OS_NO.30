@@ -3,7 +3,125 @@
 #include <string.h>
 #include <default_pmm.h>
 
-//lab2 请补充你在lab2中的代码
+//lab2: 2414067 - reuse the Lab2/4 best-fit allocator.
+free_area_t free_area;
+#define free_list (free_area.free_list)
+#define nr_free (free_area.nr_free)
+
+static void
+best_fit_init(void)
+{
+    list_init(&free_list);
+    nr_free = 0;
+}
+
+static void best_fit_free_pages(struct Page *base, size_t n);
+
+static void
+best_fit_init_memmap(struct Page *base, size_t n)
+{
+    assert(n > 0);
+    for (struct Page *p = base; p < base + n; ++p)
+    {
+        assert(PageReserved(p));
+        ClearPageReserved(p);
+    }
+    best_fit_free_pages(base, n);
+}
+
+static struct Page *
+best_fit_alloc_pages(size_t n)
+{
+    assert(n > 0);
+    if (n > nr_free)
+    {
+        return NULL;
+    }
+    struct Page *page = NULL;
+    list_entry_t *le = &free_list;
+    while ((le = list_next(le)) != &free_list)
+    {
+        struct Page *p = le2page(le, page_link);
+        /* 遍历所有可容纳请求的块，选最小者；同大小时保留低地址块。
+         * 精确匹配已经是最优解，可以提前结束。 */
+        if (p->property >= n && (page == NULL || p->property < page->property))
+        {
+            page = p;
+            if (p->property == n)
+                break;
+        }
+    }
+    if (page != NULL)
+    {
+        list_entry_t *prev = list_prev(&(page->page_link));
+        list_del(&(page->page_link));
+        if (page->property > n)
+        {
+            struct Page *p = page + n;
+            p->property = page->property - n;
+            SetPageProperty(p);
+            list_add(prev, &(p->page_link));
+        }
+        nr_free -= n;
+        ClearPageProperty(page);
+    }
+    return page;
+}
+
+static void
+best_fit_free_pages(struct Page *base, size_t n)
+{
+    assert(n > 0);
+    struct Page *p = base;
+    for (; p != base + n; p++)
+    {
+        assert(!PageReserved(p) && !PageProperty(p));
+        p->flags = p->property = 0;
+        set_page_ref(p, 0);
+    }
+    base->property = n;
+    SetPageProperty(base);
+    nr_free += n;
+
+    // The sentinel is also the insertion point for the highest address.
+    list_entry_t *at = list_next(&free_list);
+    while (at != &free_list && le2page(at, page_link) < base)
+    {
+        at = list_next(at);
+    }
+    list_add_before(at, &base->page_link);
+
+    list_entry_t *le = list_prev(&(base->page_link));
+    if (le != &free_list)
+    {
+        p = le2page(le, page_link);
+        if (p + p->property == base)
+        {
+            p->property += base->property;
+            ClearPageProperty(base);
+            list_del(&(base->page_link));
+            base = p;
+        }
+    }
+
+    le = list_next(&(base->page_link));
+    if (le != &free_list)
+    {
+        p = le2page(le, page_link);
+        if (base + base->property == p)
+        {
+            base->property += p->property;
+            ClearPageProperty(p);
+            list_del(&(p->page_link));
+        }
+    }
+}
+
+static size_t
+best_fit_nr_free_pages(void)
+{
+    return nr_free;
+}
 
 static void
 basic_check(void)
@@ -125,3 +243,12 @@ default_check(void)
     assert(total == 0);
 }
 
+const struct pmm_manager default_pmm_manager = {
+    .name = "default_pmm_manager",
+    .init = best_fit_init,
+    .init_memmap = best_fit_init_memmap,
+    .alloc_pages = best_fit_alloc_pages,
+    .free_pages = best_fit_free_pages,
+    .nr_free_pages = best_fit_nr_free_pages,
+    .check = default_check,
+};
