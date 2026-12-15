@@ -76,6 +76,8 @@ typedef struct bigblock bigblock_t;
 static slob_t arena = {.next = &arena, .units = 1};
 static slob_t *slobfree = &arena;
 static bigblock_t *bigblocks;
+static size_t live_allocated;
+unsigned int ksize(const void *block);
 
 static void *__slob_get_free_pages(gfp_t gfp, int order)
 {
@@ -89,7 +91,7 @@ static void *__slob_get_free_pages(gfp_t gfp, int order)
 
 static inline void __slob_free_pages(unsigned long kva, int order)
 {
-	free_pages(kva2page(kva), 1 << order);
+	free_pages(kva2page((void *)kva), 1 << order);
 }
 
 static void slob_free(void *b, int size);
@@ -208,7 +210,7 @@ kmalloc_init(void)
 size_t
 slob_allocated(void)
 {
-	return 0;
+	return live_allocated;
 }
 
 size_t
@@ -217,10 +219,10 @@ kallocated(void)
 	return slob_allocated();
 }
 
-static int find_order(int size)
+static int find_order(size_t size)
 {
 	int order = 0;
-	for (; size > 4096; size >>= 1)
+	for (size_t capacity = PAGE_SIZE; capacity < size; capacity <<= 1)
 		order++;
 	return order;
 }
@@ -230,6 +232,9 @@ static void *__kmalloc(size_t size, gfp_t gfp)
 	slob_t *m;
 	bigblock_t *bb;
 	unsigned long flags;
+
+	if (size > ((size_t)PAGE_SIZE << KMALLOC_MAX_ORDER))
+		return NULL;
 
 	if (size < PAGE_SIZE - SLOB_UNIT)
 	{
@@ -260,7 +265,13 @@ static void *__kmalloc(size_t size, gfp_t gfp)
 void *
 kmalloc(size_t size)
 {
-	return __kmalloc(size, 0);
+	unsigned long flags;
+	spin_lock_irqsave(&slob_lock, flags);
+	void *block = __kmalloc(size, 0);
+	if (block != NULL)
+		live_allocated += ksize(block);
+	spin_unlock_irqrestore(&slob_lock, flags);
+	return block;
 }
 
 void kfree(void *block)
@@ -270,6 +281,9 @@ void kfree(void *block)
 
 	if (!block)
 		return;
+	spin_lock_irqsave(&slob_lock, flags);
+	live_allocated -= ksize(block);
+	spin_unlock_irqrestore(&slob_lock, flags);
 
 	if (!((unsigned long)block & (PAGE_SIZE - 1)))
 	{
@@ -314,4 +328,42 @@ unsigned int ksize(const void *block)
 	}
 
 	return ((slob_t *)block - 1)->units * SLOB_UNIT;
+}
+
+/* Return entirely unused physical pages from the small-object arena.
+ * This is invoked at process-reap boundaries, not while growing the arena. */
+void kmalloc_trim(void)
+{
+    unsigned long flags;
+    spin_lock_irqsave(&slob_lock, flags);
+    slob_t *prev = &arena, *cur = arena.next;
+    while (cur != &arena)
+    {
+        slob_t *next = cur->next;
+        uintptr_t begin = (uintptr_t)cur, end = begin + cur->units * SLOB_UNIT;
+        uintptr_t first = ROUNDUP(begin, PAGE_SIZE), last = ROUNDDOWN(end, PAGE_SIZE);
+        if (first < last)
+        {
+            if (first > begin)
+            {
+                cur->units = (first - begin) / SLOB_UNIT;
+                prev = cur;
+            }
+            prev->next = next;
+            if (last < end)
+            {
+                slob_t *tail = (void *)last;
+                tail->units = (end - last) / SLOB_UNIT;
+                tail->next = next;
+                prev->next = tail;
+                prev = tail;
+            }
+            free_pages(kva2page((void *)first), (last - first) / PAGE_SIZE);
+        }
+        else
+            prev = cur;
+        cur = next;
+    }
+    slobfree = &arena;
+    spin_unlock_irqrestore(&slob_lock, flags);
 }

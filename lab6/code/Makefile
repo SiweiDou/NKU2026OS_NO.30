@@ -36,7 +36,9 @@ CC		:= $(GCCPREFIX)gcc
 CFLAGS  := -mcmodel=medany -O2 -std=gnu99 -Wno-unused
 CFLAGS	+= -fno-builtin -Wall -nostdinc $(DEFS)
 CFLAGS	+= -fno-stack-protector -ffunction-sections -fdata-sections
-CFLAGS	+= -g
+# Use the integer calling convention and synchronize freshly loaded ELF code.
+RISCV_ARCH ?= rv64imac_zicsr_zifencei
+CFLAGS	+= -g -march=$(RISCV_ARCH) -mabi=lp64 -msmall-data-limit=0 -mno-relax
 CTYPE	:= c S
 
 LD      := $(GCCPREFIX)ld
