@@ -3,6 +3,7 @@
 #include <string.h>
 #include <sync.h>
 #include <pmm.h>
+#include <riscv.h>
 #include <error.h>
 #include <sched.h>
 #include <elf.h>
@@ -82,14 +83,52 @@ void kernel_thread_entry(void);
 void forkrets(struct trapframe *tf);
 void switch_to(struct context *from, struct context *to);
 
-//lab6 function1-1 YOUR CODE update alloc_proc 
+// lab4: 2411520 - retain the kernel-only sscratch invariant.
+void cpu_idle(void)
+{
+    for (;;)
+        if (current->need_resched)
+            schedule();
+}
+
+void proc_run(struct proc_struct *proc)
+{
+    if (proc == current)
+        return;
+    bool flag;
+    struct proc_struct *prev = current;
+    local_intr_save(flag);
+    current = proc;
+    write_csr(satp, ((uint64_t)SATP_MODE_SV39 << 60) | (proc->pgdir >> PGSHIFT));
+    flush_tlb();
+    switch_to(&prev->context, &proc->context);
+    local_intr_restore(flag);
+}
+
+// lab5 function2 2412267 update alloc_proc
+// lab6 function1-1 YOUR CODE update alloc_proc
+static struct proc_struct *alloc_proc(void)
+{
+    struct proc_struct *proc = kmalloc(sizeof(*proc));
+    if (proc != NULL)
+    {
+        memset(proc, 0, sizeof(*proc));
+        proc->state = PROC_UNINIT;
+        proc->pid = -1;
+        proc->pgdir = boot_pgdir_pa;
+        list_init(&proc->list_link);
+        list_init(&proc->hash_link);
+    }
+    return proc;
+}
 
 // set_proc_name - set the name of proc
 char *
 set_proc_name(struct proc_struct *proc, const char *name)
 {
     memset(proc->name, 0, sizeof(proc->name));
-    return memcpy(proc->name, name, PROC_NAME_LEN);
+    memcpy(proc->name, name, strnlen(name, PROC_NAME_LEN));
+    return proc->name;
 }
 
 // get_proc_name - get the name of proc
@@ -222,6 +261,17 @@ find_proc(int pid)
     return NULL;
 }
 
+// lab5 function2 2412267 update kernel_thread
+int kernel_thread(int (*fn)(void *), void *arg, uint32_t clone_flags)
+{
+    struct trapframe tf;
+    memset(&tf, 0, sizeof(tf));
+    tf.gpr.s0 = (uintptr_t)fn;
+    tf.gpr.s1 = (uintptr_t)arg;
+    tf.epc = (uintptr_t)kernel_thread_entry;
+    tf.status = (read_csr(sstatus) | SSTATUS_SPP | SSTATUS_SPIE) & ~SSTATUS_SIE;
+    return do_fork(clone_flags | CLONE_VM, 0, &tf);
+}
 
 // setup_kstack - alloc pages with size KSTACKPAGE as process kernel stack
 static int
@@ -266,7 +316,214 @@ put_pgdir(struct mm_struct *mm)
     free_page(kva2page(mm->pgdir));
 }
 
+static int copy_mm(uint32_t clone_flags, struct proc_struct *proc)
+{
+    struct mm_struct *old = current->mm, *mm;
+    if (old == NULL)
+        return 0;
+    if (clone_flags & CLONE_VM)
+        mm = old;
+    else
+    {
+        if ((mm = mm_create()) == NULL)
+            return -E_NO_MEM;
+        if (setup_pgdir(mm) != 0)
+        {
+            mm_destroy(mm);
+            return -E_NO_MEM;
+        }
+        lock_mm(old);
+        int ret = dup_mmap(mm, old);
+        unlock_mm(old);
+        if (ret != 0)
+        {
+            exit_mmap(mm);
+            put_pgdir(mm);
+            mm_destroy(mm);
+            return ret;
+        }
+    }
+    mm_count_inc(mm);
+    proc->mm = mm;
+    proc->pgdir = PADDR(mm->pgdir);
+    return 0;
+}
 
+static void copy_thread(struct proc_struct *proc, uintptr_t stack, struct trapframe *tf)
+{
+    proc->tf = (void *)(proc->kstack + KSTACKSIZE - sizeof(*tf));
+    *proc->tf = *tf;
+    proc->tf->gpr.a0 = 0;
+    proc->tf->gpr.sp = stack ? stack : (uintptr_t)proc->tf;
+    proc->context.ra = (uintptr_t)forkret;
+    proc->context.sp = (uintptr_t)proc->tf;
+}
+
+int do_wait(int pid, int *code_store)
+{
+    if (code_store != NULL && !user_mem_check(current->mm, (uintptr_t)code_store, sizeof(int), 1))
+        return -E_INVAL;
+    for (;;)
+    {
+        bool intr_flag, has_child = 0;
+        struct proc_struct *child = NULL;
+        local_intr_save(intr_flag);
+        if (pid > 0)
+        {
+            struct proc_struct *p = find_proc(pid);
+            if (p != NULL && p->parent == current)
+            {
+                has_child = 1;
+                if (p->state == PROC_ZOMBIE)
+                    child = p;
+            }
+        }
+        else if (pid == 0)
+        {
+            for (struct proc_struct *p = current->cptr; p != NULL; p = p->optr)
+            {
+                has_child = 1;
+                if (p->state == PROC_ZOMBIE)
+                {
+                    child = p;
+                    break;
+                }
+            }
+        }
+        if (child != NULL)
+        {
+            if (code_store != NULL &&
+                !copy_to_user(current->mm, code_store, &child->exit_code, sizeof(int)))
+            {
+                local_intr_restore(intr_flag);
+                return -E_INVAL;
+            }
+            unhash_proc(child);
+            remove_links(child);
+            put_kstack(child);
+            kfree(child);
+            local_intr_restore(intr_flag);
+            return 0;
+        }
+        if (!has_child)
+        {
+            local_intr_restore(intr_flag);
+            return -E_BAD_PROC;
+        }
+        current->state = PROC_SLEEPING;
+        current->wait_state = WT_CHILD;
+        local_intr_restore(intr_flag);
+        schedule();
+        if (current->flags & PF_EXITING)
+            do_exit(-E_KILLED);
+    }
+}
+
+// lab5 function3 2412267
+int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
+{
+    if (nr_process >= MAX_PROCESS)
+        return -E_NO_FREE_PROC;
+    struct proc_struct *proc = alloc_proc();
+    if (proc == NULL)
+        return -E_NO_MEM;
+    proc->parent = current;
+    int ret = setup_kstack(proc);
+    if (ret != 0)
+    {
+        kfree(proc);
+        return ret;
+    }
+    ret = copy_mm(clone_flags, proc);
+    if (ret != 0)
+    {
+        put_kstack(proc);
+        kfree(proc);
+        return ret;
+    }
+    copy_thread(proc, stack, tf);
+    bool flag;
+    local_intr_save(flag);
+    proc->pid = get_pid();
+    hash_proc(proc);
+    set_links(proc);
+    wakeup_proc(proc);
+    local_intr_restore(flag);
+    return proc->pid;
+}
+
+// lab5 function4 2412267
+int do_exit(int error_code)
+{
+    if (current == idleproc || current == initproc)
+        panic("idle/init cannot exit");
+    struct mm_struct *mm = current->mm;
+    if (mm != NULL)
+    {
+        write_csr(satp, ((uint64_t)SATP_MODE_SV39 << 60) | (boot_pgdir_pa >> PGSHIFT));
+        flush_tlb();
+        current->mm = NULL;
+        current->pgdir = boot_pgdir_pa;
+        if (mm_count_dec(mm) == 0)
+        {
+            exit_mmap(mm);
+            put_pgdir(mm);
+            mm_destroy(mm);
+        }
+    }
+    bool flag;
+    local_intr_save(flag);
+    current->state = PROC_ZOMBIE;
+    current->exit_code = error_code;
+    if (current->parent->wait_state == WT_CHILD)
+        wakeup_proc(current->parent);
+    while (current->cptr != NULL)
+    {
+        struct proc_struct *child = current->cptr;
+        current->cptr = child->optr;
+        if (current->cptr)
+            current->cptr->yptr = NULL;
+        child->parent = initproc;
+        child->yptr = NULL;
+        child->optr = initproc->cptr;
+        if (child->optr)
+            child->optr->yptr = child;
+        initproc->cptr = child;
+        if (child->state == PROC_ZOMBIE && initproc->wait_state == WT_CHILD)
+            wakeup_proc(initproc);
+    }
+    local_intr_restore(flag);
+    schedule();
+    panic("zombie process returned");
+}
+
+int do_yield(void)
+{
+    current->need_resched = 1;
+    return 0;
+}
+
+int do_kill(int pid)
+{
+    bool flag;
+    local_intr_save(flag);
+    struct proc_struct *p = find_proc(pid);
+    if (p == NULL || p == idleproc || p == initproc || p->state == PROC_ZOMBIE)
+    {
+        local_intr_restore(flag);
+        return -E_INVAL;
+    }
+    int ret = -E_KILLED;
+    if (!(p->flags & PF_EXITING))
+    {
+        p->flags |= PF_EXITING;
+        if (p->wait_state & WT_INTERRUPTED)
+            wakeup_proc(p);
+        ret = 0;
+    }
+    local_intr_restore(flag);
+    return ret;
+}
 
 #define __KERNEL_EXECVE(name, binary, size) ({           \
     cprintf("kernel_execve: pid = %d, name = \"%s\".\n", \
