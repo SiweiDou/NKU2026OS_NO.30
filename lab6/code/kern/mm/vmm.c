@@ -170,6 +170,8 @@ void mm_destroy(struct mm_struct *mm)
 int mm_map(struct mm_struct *mm, uintptr_t addr, size_t len, uint32_t vm_flags,
            struct vma_struct **vma_store)
 {
+    if (len == 0 || addr > USERTOP || len > USERTOP - addr)
+        return -E_INVAL;
     uintptr_t start = ROUNDDOWN(addr, PGSIZE), end = ROUNDUP(addr + len, PGSIZE);
     if (!USER_ACCESS(start, end))
     {
@@ -181,9 +183,12 @@ int mm_map(struct mm_struct *mm, uintptr_t addr, size_t len, uint32_t vm_flags,
     int ret = -E_INVAL;
 
     struct vma_struct *vma;
-    if ((vma = find_vma(mm, start)) != NULL && end > vma->vm_start)
+    list_entry_t *head = &mm->mmap_list, *le = head;
+    while ((le = list_next(le)) != head)
     {
-        goto out;
+        vma = le2vma(le, list_link);
+        if (start < vma->vm_end && vma->vm_start < end)
+            goto out;
     }
     ret = -E_NO_MEM;
 
@@ -202,7 +207,23 @@ out:
     return ret;
 }
 
-//lab5  请补充你在lab5中的代码
+// lab5 function3 2412267
+int dup_mmap(struct mm_struct *to, struct mm_struct *from)
+{
+    assert(to != NULL && from != NULL);
+    list_entry_t *head = &from->mmap_list, *le = head;
+    while ((le = list_next(le)) != head)
+    {
+        struct vma_struct *v = le2vma(le, list_link);
+        int ret = mm_map(to, v->vm_start, v->vm_end - v->vm_start, v->vm_flags, NULL);
+        if (ret != 0)
+            return ret;
+        ret = copy_range(to->pgdir, from->pgdir, v->vm_start, v->vm_end, 0);
+        if (ret != 0)
+            return ret;
+    }
+    return 0;
+}
 
 void exit_mmap(struct mm_struct *mm)
 {
@@ -326,36 +347,31 @@ check_vma_struct(void)
 
     cprintf("check_vma_struct() succeeded!\n");
 }
+
 bool user_mem_check(struct mm_struct *mm, uintptr_t addr, size_t len, bool write)
 {
-    if (mm != NULL)
-    {
-        if (!USER_ACCESS(addr, addr + len))
-        {
-            return 0;
-        }
-        struct vma_struct *vma;
-        uintptr_t start = addr, end = addr + len;
-        while (start < end)
-        {
-            if ((vma = find_vma(mm, start)) == NULL || start < vma->vm_start)
-            {
-                return 0;
-            }
-            if (!(vma->vm_flags & ((write) ? VM_WRITE : VM_READ)))
-            {
-                return 0;
-            }
-            if (write && (vma->vm_flags & VM_STACK))
-            {
-                if (start < vma->vm_start + PGSIZE)
-                { // check stack start & size
-                    return 0;
-                }
-            }
-            start = vma->vm_end;
-        }
+    if (len == 0)
         return 1;
+    if (addr + len < addr)
+        return 0;
+    if (mm == NULL)
+        return KERN_ACCESS(addr, addr + len);
+    if (!USER_ACCESS(addr, addr + len))
+        return 0;
+    uintptr_t end = addr + len;
+    for (uintptr_t pos = addr; pos < end;)
+    {
+        struct vma_struct *v = find_vma(mm, pos);
+        if (v == NULL || !(v->vm_flags & (write ? VM_WRITE : VM_READ)))
+            return 0;
+        if (write && (v->vm_flags & VM_STACK) && pos < v->vm_start + PGSIZE)
+            return 0;
+        pte_t *pte = get_pte(mm->pgdir, pos, 0);
+        if (pte == NULL || (*pte & (PTE_V | PTE_U)) != (PTE_V | PTE_U) ||
+            (write ? !(*pte & PTE_W) : !(*pte & PTE_R)))
+            return 0;
+        uintptr_t next = ROUNDDOWN(pos, PGSIZE) + PGSIZE;
+        pos = next < end ? next : end;
     }
-    return KERN_ACCESS(addr, addr + len);
+    return 1;
 }

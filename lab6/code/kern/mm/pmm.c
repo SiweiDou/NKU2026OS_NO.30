@@ -188,7 +188,14 @@ void pmm_init(void)
 
     check_pgdir();
 
-    static_assert(KERNBASE % PTSIZE == 0 && KERNTOP % PTSIZE == 0);
+    /* Replace the boot superpage by private 4 KiB kernel mappings. */
+    boot_pgdir_va = boot_alloc_page();
+    memset(boot_pgdir_va, 0, PGSIZE);
+    boot_pgdir_pa = PADDR(boot_pgdir_va);
+    boot_map_segment(boot_pgdir_va, KERNBASE, KMEMSIZE, KERNBASE - va_pa_offset,
+                     PTE_R | PTE_W | PTE_X | PTE_A | PTE_D);
+    write_csr(satp, ((uint64_t)SATP_MODE_SV39 << 60) | (boot_pgdir_pa >> PGSHIFT));
+    flush_tlb();
 
     // now the basic virtual memory map(see memalyout.h) is established.
     // check the correctness of the basic virtual memory map.
@@ -217,7 +224,7 @@ pte_t *get_pte(pde_t *pgdir, uintptr_t la, bool create)
         set_page_ref(page, 1);
         uintptr_t pa = page2pa(page);
         memset(KADDR(pa), 0, PGSIZE);
-        *pdep1 = pte_create(page2ppn(page), PTE_U | PTE_V);
+        *pdep1 = ptd_create(page2ppn(page));
     }
 
     pde_t *pdep0 = &((pde_t *)KADDR(PDE_ADDR(*pdep1)))[PDX0(la)];
@@ -231,7 +238,7 @@ pte_t *get_pte(pde_t *pgdir, uintptr_t la, bool create)
         set_page_ref(page, 1);
         uintptr_t pa = page2pa(page);
         memset(KADDR(pa), 0, PGSIZE);
-        *pdep0 = pte_create(page2ppn(page), PTE_U | PTE_V);
+        *pdep0 = ptd_create(page2ppn(page));
     }
     return &((pte_t *)KADDR(PDE_ADDR(*pdep0)))[PTX(la)];
 }
@@ -292,72 +299,126 @@ void unmap_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
     } while (start != 0 && start < end);
 }
 
+/* Release empty private user tables, never the shared kernel tables. */
 void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
 {
     assert(start % PGSIZE == 0 && end % PGSIZE == 0);
     assert(USER_ACCESS(start, end));
-
-    uintptr_t d1start, d0start;
-    int free_pt, free_pd0;
-    pde_t *pd0, *pt, pde1, pde0;
-    d1start = ROUNDDOWN(start, PDSIZE);
-    d0start = ROUNDDOWN(start, PTSIZE);
-    do
+    uintptr_t top = ROUNDDOWN(start, PDSIZE);
+    for (; top < end; top += PDSIZE)
     {
-        // level 1 page directory entry
-        pde1 = pgdir[PDX1(d1start)];
-        // if there is a valid entry, get into level 0
-        // and try to free all page tables pointed to by
-        // all valid entries in level 0 page directory,
-        // then try to free this level 0 page directory
-        // and update level 1 entry
-        if (pde1 & PTE_V)
+        pde_t *root = &pgdir[PDX1(top)];
+        if (!(*root & PTE_V))
+            continue;
+        pde_t *pd = KADDR(PDE_ADDR(*root));
+        uintptr_t low = start > top ? ROUNDDOWN(start, PTSIZE) : top;
+        uintptr_t stop = end < top + PDSIZE ? end : top + PDSIZE;
+        for (; low < stop; low += PTSIZE)
         {
-            pd0 = page2kva(pde2page(pde1));
-            // try to free all page tables
-            free_pd0 = 1;
-            do
+            pde_t *entry = &pd[PDX0(low)];
+            if (!(*entry & PTE_V))
+                continue;
+            pte_t *pt = KADDR(PDE_ADDR(*entry));
+            size_t i;
+            for (i = 0; i < NPTEENTRY && pt[i] == 0; ++i)
+                ;
+            if (i == NPTEENTRY)
             {
-                pde0 = pd0[PDX0(d0start)];
-                if (pde0 & PTE_V)
-                {
-                    pt = page2kva(pde2page(pde0));
-                    // try to free page table
-                    free_pt = 1;
-                    for (int i = 0; i < NPTEENTRY; i++)
-                        if (pt[i] & PTE_V)
-                        {
-                            free_pt = 0;
-                            break;
-                        }
-                    // free it only when all entry are already invalid
-                    if (free_pt)
-                    {
-                        free_page(pde2page(pde0));
-                        pd0[PDX0(d0start)] = 0;
-                    }
-                }
-                else
-                    free_pd0 = 0;
-                d0start += PTSIZE;
-            } while (d0start != 0 && d0start < d1start + PDSIZE && d0start < end);
-            // free level 0 page directory only when all pde0s in it are already invalid
-            if (free_pd0)
-            {
-                free_page(pde2page(pde1));
-                pgdir[PDX1(d1start)] = 0;
+                free_page(pde2page(*entry));
+                *entry = 0;
             }
         }
-        d1start += PDSIZE;
-        d0start = d1start;
-    } while (d1start != 0 && d1start < end);
+        size_t i;
+        for (i = 0; i < NPDEENTRY && pd[i] == 0; ++i)
+            ;
+        if (i == NPDEENTRY)
+        {
+            free_page(pde2page(*root));
+            *root = 0;
+        }
+    }
+    flush_tlb();
 }
 
-//lab4 请补充你在lab4中的代码
+//lab4: 2414067
+void page_remove(pde_t *pgdir, uintptr_t la)
+{
+    pte_t *ptep = get_pte(pgdir, la, 0);
+    if (ptep != NULL)
+    {
+        page_remove_pte(pgdir, la, ptep);
+    }
+}
+int page_insert(pde_t *pgdir, struct Page *page, uintptr_t la, uint32_t perm)
+{
+    /* get_pte 负责走到叶页表项，必要时分配中间级页表页。
+     * 分配失败时不能留下半完成的映射。 */
+    pte_t *ptep = get_pte(pgdir, la, 1);
+    if (ptep == NULL)
+    {
+        return -E_NO_MEM;
+    }
 
-//lab5 请补充你在lab5中的代码
+    /* 先给新页增加引用。这样接下来处理"原地址已映射到同一页"时，
+     * 可以先加后减，引用计数净不变，也不会误释放正在使用的页。 */
+    page_ref_inc(page);
 
+    if (*ptep & PTE_V)
+    {
+        struct Page *old_page = pte2page(*ptep);
+        if (old_page == page)
+        {
+            /* 原地址已经映射到同一物理页：撤销这次自增，
+             * 但仍需按新的 perm 重写页表项（权限可能变化）。 */
+            page_ref_dec(page);
+        }
+        else
+        {
+            /* 原地址映射到其他物理页：先删除旧映射（旧页引用减一，
+             * 归零时释放），再写入新映射。 */
+            page_remove_pte(pgdir, la, ptep);
+        }
+    }
 
+    /* 写入叶页表项：PPN 左移 PTE_PPN_SHIFT 放进高位，低 10 位是权限。 */
+    *ptep = pte_create(page2ppn(page), PTE_V | perm);
+    tlb_invalidate(pgdir, la);
+    return 0;
+}
+
+// lab5 function3 2412267
+int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
+{
+    assert(start % PGSIZE == 0 && end % PGSIZE == 0);
+    assert(USER_ACCESS(start, end));
+    for (; start < end; start += PGSIZE)
+    {
+        pte_t *ptep = get_pte(from, start, 0);
+        if (ptep == NULL)
+        {
+            start = ROUNDDOWN(start + PTSIZE, PTSIZE) - PGSIZE;
+            continue;
+        }
+        if (!(*ptep & PTE_V))
+            continue;
+        struct Page *src = pte2page(*ptep), *dst = src;
+        uint32_t perm = *ptep & (PTE_R | PTE_W | PTE_X | PTE_U | PTE_A | PTE_D);
+        if (!share)
+        {
+            if ((dst = alloc_page()) == NULL)
+                return -E_NO_MEM;
+            memcpy(page2kva(dst), page2kva(src), PGSIZE);
+        }
+        int ret = page_insert(to, dst, start, perm);
+        if (ret != 0)
+        {
+            if (!share)
+                free_page(dst);
+            return ret;
+        }
+    }
+    return 0;
+}
 
 // invalidate a TLB entry, but only if the page tables being
 // edited are the ones currently in use by the processor.
@@ -428,7 +489,8 @@ static void check_pgdir(void)
     assert((ptep = get_pte(boot_pgdir_va, PGSIZE, 0)) != NULL);
     assert(*ptep & PTE_U);
     assert(*ptep & PTE_W);
-    assert(boot_pgdir_va[0] & PTE_U);
+    // Sv39 reserves U on non-leaves. The user permission is checked above on the leaf.
+    assert((boot_pgdir_va[0] & (PTE_V | PTE_U | PTE_R | PTE_W | PTE_X)) == PTE_V);
     assert(page_ref(p2) == 1);
 
     assert(page_insert(boot_pgdir_va, p1, PGSIZE, 0) == 0);
@@ -463,11 +525,9 @@ static void check_boot_pgdir(void)
 {
     size_t nr_free_store;
     pte_t *ptep;
-    int i;
-
     nr_free_store = nr_free_pages();
 
-    for (i = ROUNDDOWN(KERNBASE, PGSIZE); i < npage * PGSIZE; i += PGSIZE)
+    for (uintptr_t i = KERNBASE - va_pa_offset; i < npage * PGSIZE; i += PGSIZE)
     {
         assert((ptep = get_pte(boot_pgdir_va, (uintptr_t)KADDR(i), 0)) != NULL);
         assert(PTE_ADDR(*ptep) == i);
@@ -490,7 +550,9 @@ static void check_boot_pgdir(void)
     assert(strlen((const char *)0x100) == 0);
 
     pde_t *pd1 = boot_pgdir_va, *pd0 = page2kva(pde2page(boot_pgdir_va[0]));
-    free_page(p);
+    page_remove(boot_pgdir_va, 0x100);
+    page_remove(boot_pgdir_va, 0x100 + PGSIZE);
+    assert(page_ref(p) == 0);
     free_page(pde2page(pd0[0]));
     free_page(pde2page(pd1[0]));
     boot_pgdir_va[0] = 0;
@@ -555,4 +617,44 @@ static int get_pgtable_items(size_t left, size_t right, size_t start,
         return perm;
     }
     return 0;
+}
+
+/* The root is selected from satp so this also works for user processes. */
+void print_pgdir(void)
+{
+    pde_t *root = KADDR((read_csr(satp) & SATP64_PPN) << PGSHIFT);
+    cprintf("Sv39 page directory:\n");
+    for (size_t i = 0; i < NPDEENTRY; ++i)
+    {
+        if (!(root[i] & PTE_V))
+            continue;
+        cprintf("  root[%lu] = 0x%016lx\n", i, root[i]);
+        if (root[i] & (PTE_R | PTE_W | PTE_X))
+            continue;
+        pde_t *pd = KADDR(PDE_ADDR(root[i]));
+        for (size_t j = 0; j < NPDEENTRY; ++j)
+        {
+            if (!(pd[j] & PTE_V))
+                continue;
+            cprintf("    directory[%lu] = 0x%016lx\n", j, pd[j]);
+            if (pd[j] & (PTE_R | PTE_W | PTE_X))
+                continue;
+            pte_t *pt = KADDR(PDE_ADDR(pd[j]));
+            for (size_t k = 0; k < NPTEENTRY;)
+            {
+                if (!(pt[k] & PTE_V))
+                {
+                    ++k;
+                    continue;
+                }
+                size_t first = k;
+                uintptr_t flags = pt[k] & 0x3ff, pa = PTE_ADDR(pt[k]);
+                ++k;
+                while (k < NPTEENTRY && (pt[k] & PTE_V) && (pt[k] & 0x3ff) == flags &&
+                       PTE_ADDR(pt[k]) == pa + (k - first) * PGSIZE)
+                    ++k;
+                cprintf("      pages[%lu,%lu): PA=0x%016lx flags=0x%lx\n", first, k, pa, flags);
+            }
+        }
+    }
 }
