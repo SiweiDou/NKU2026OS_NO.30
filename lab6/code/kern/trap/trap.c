@@ -17,17 +17,6 @@
 #include <sbi.h>
 #include <proc.h>
 
-#define TICK_NUM 100
-
-static void print_ticks()
-{
-    cprintf("%d ticks\n", TICK_NUM);
-#ifdef DEBUG_GRADE
-    cprintf("End of Test.\n");
-    panic("EOT: kernel seems ok.");
-#endif
-}
-
 /* idt_init - initialize IDT to each of the entry points in kern/trap/vectors.S */
 void idt_init(void)
 {
@@ -93,9 +82,42 @@ void print_regs(struct pushregs *gpr)
     cprintf("  t6       0x%08x\n", gpr->t6);
 }
 
-extern struct mm_struct *check_mm_struct;
+//lab6 function1-2 2414067 update interrupt_handler
+void interrupt_handler(struct trapframe *tf)
+{
+    uintptr_t cause = tf->cause & ~((uintptr_t)1 << (__riscv_xlen - 1));
+    const char *type;
 
-//lab6 function1-2 YOUR CODE update interrupt_handler
+    switch (cause)
+    {
+    case IRQ_S_TIMER:
+        clock_set_next_event();
+        ++ticks;
+        // The class accounts for time. The user return path checks need_resched.
+        if (current != NULL)
+        {
+            sched_class_proc_tick(current);
+        }
+        return;
+    case IRQ_U_SOFT:  type = "User software"; break;
+    case IRQ_S_SOFT:  type = "Supervisor software"; break;
+    case IRQ_H_SOFT:  type = "Hypervisor software"; break;
+    case IRQ_M_SOFT:  type = "Machine software"; break;
+    case IRQ_U_TIMER: type = "User timer"; break;
+    case IRQ_H_TIMER: type = "Hypervisor timer"; break;
+    case IRQ_M_TIMER: type = "Machine timer"; break;
+    case IRQ_U_EXT:   type = "User external"; break;
+    case IRQ_S_EXT:   type = "Supervisor external"; break;
+    case IRQ_H_EXT:   type = "Hypervisor external"; break;
+    case IRQ_M_EXT:   type = "Machine external"; break;
+    case IRQ_COP:     type = "Coprocessor"; break;
+    case IRQ_HOST:    type = "Host"; break;
+    default:
+        print_trapframe(tf);
+        return;
+    }
+    cprintf("%s interrupt (cause=%lu)\n", type, (unsigned long)cause);
+}
 
 //lab5 function1 2412267 update exception_handler
 void exception_handler(struct trapframe *tf)
