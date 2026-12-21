@@ -55,7 +55,7 @@ void sched_init(void)
 {
     list_init(&timer_list);
 
-#if defined(TEST_FIFO) + defined(TEST_SJF) + defined(TEST_RR) > 1
+#if defined(TEST_FIFO) + defined(TEST_SJF) + defined(TEST_RR) + defined(TEST_CFS) > 1
 #error "Select only one scheduling policy"
 #endif
 #if defined(TEST_FIFO)
@@ -64,6 +64,8 @@ void sched_init(void)
     sched_class = &sjf_sched_class;
 #elif defined(TEST_RR)
     sched_class = &default_sched_class;
+#elif defined(TEST_CFS)
+    sched_class = &cfs_sched_class;
 #else
     sched_class = &stride_sched_class;
 #endif

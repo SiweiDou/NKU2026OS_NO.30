@@ -13,11 +13,13 @@ CASES = ['equal', 'mixed', 'stagger', 'weighted']
 FIELDS = 'case round task arrival first finish run wait switches shared'.split()
 
 
-def boot(policy, out):
+def boot(policy, out, sleep_only=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / 'code'
         shutil.copytree(SOURCE, root, ignore=shutil.ignore_patterns('bin', 'obj'))
         flags = '-DSCHED_BENCH' + ('' if policy == 'stride' else ' -DTEST_' + policy)
+        if sleep_only:
+            flags += ' -DBENCH_SLEEP_ONLY'
         subprocess.run(['make', '-j4', 'DEFS=' + flags], cwd=root, check=True,
                        stdout=subprocess.DEVNULL)
         result = subprocess.run(['make', 'qemu'], cwd=root, stdin=subprocess.DEVNULL,
@@ -25,8 +27,12 @@ def boot(policy, out):
         log = result.stdout.decode(errors='replace')
         assert f'sched class: {policy}_scheduler' in log and 'init check memory pass.' in log, log[-1000:]
         lines = [line for line in log.splitlines() if line.startswith('BENCH ')]
+        events = [line for line in log.splitlines() if line.startswith('SLEEP ')]
+        if sleep_only or policy == 'CFS':
+            assert len(events) == 9
+            (out / (policy + '-sleep.log')).write_text('\n'.join(events) + '\n')
         (out / (policy + '.log')).write_text('\n'.join(lines) + '\n')
-        return lines
+        return lines, events
 
 
 def write_table(path, rows):
@@ -36,7 +42,15 @@ def write_table(path, rows):
         w.writerows(rows)
 
 
-def summarize(policy, lines, cases):
+def summarize(policy, lines, events, cases):
+    blocked = {}
+    for event in events:
+        _, n, task, block, wake, resume = event.split()
+        assert int(wake) - int(block) == 3 and int(resume) >= int(wake)
+        key = (int(n), task)
+        blocked[key] = blocked.get(key, 0) + int(wake) - int(block)
+    if 'sleep' in cases:
+        assert blocked == {(n, 'B'): 9 for n in (1, 2, 3)}
     assert len(lines) == 9 * len(cases)
     rows = []
     for line in lines:
@@ -46,7 +60,9 @@ def summarize(policy, lines, cases):
                                 for k, v in zip(FIELDS, fields)]))
         row['response'] = row['first'] - row['arrival']
         row['turnaround'] = row['finish'] - row['arrival']
-        assert row['response'] >= 0 and row['turnaround'] == row['wait'] + row['run']
+        row['blocked'] = blocked.get((row['round'], row['task']), 0) if row['case'] == 'sleep' else 0
+        assert row['response'] >= 0
+        assert row['turnaround'] == row['wait'] + row['run'] + row['blocked']
         rows.append(dict(policy=policy, **row))
     metrics = []
     for case in cases:
@@ -76,8 +92,10 @@ if __name__ == '__main__':
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     samples, results = [], []
-    for policy in POLICIES:
-        rows, summary = summarize(policy, boot(policy, out), CASES)
+    cfs = '--cfs' in sys.argv
+    for policy in (['CFS', 'RR'] if cfs else POLICIES):
+        cases = CASES if not cfs else (CASES + ['sleep'] if policy == 'CFS' else ['sleep'])
+        rows, summary = summarize(policy, *boot(policy, out, cfs and policy == 'RR'), cases)
         print(policy, 'PASS', len(rows), flush=True)
         samples.extend(rows)
         results.extend(summary)
