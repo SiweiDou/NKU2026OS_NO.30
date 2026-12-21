@@ -605,7 +605,13 @@ int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
     proc->pid = get_pid();
     hash_proc(proc);
     set_links(proc);
-    wakeup_proc(proc);
+#ifdef SCHED_BENCH
+    // The launcher sets estimates and releases workers at their arrival tick.
+    if (current == initproc)
+        proc->state = PROC_SLEEPING;
+    else
+#endif
+        wakeup_proc(proc);
     local_intr_restore(flag);
     return proc->pid;
 }
@@ -734,10 +740,14 @@ static int init_main(void *arg)
 {
     kmalloc_trim();
     size_t free_before = nr_free_pages(), heap_before = kallocated();
+#ifdef SCHED_BENCH
+    sched_benchmark();
+#else
     int pid = kernel_thread(user_main, NULL, 0);
     assert(pid > 0);
     while (do_wait(0, NULL) == 0)
         schedule();
+#endif
     assert(current == initproc && current->cptr == NULL);
     assert(nr_process == 2);
     kmalloc_trim();

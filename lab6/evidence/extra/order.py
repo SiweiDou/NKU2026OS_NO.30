@@ -39,11 +39,11 @@ def run(policy, work, expected, setup='', before_wakeup=''):
         code = proc.read_text()
         hook = 'int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)'
         launch = '    int pid = kernel_thread(user_main, NULL, 0);\n    assert(pid > 0);'
-        wake = '    set_links(proc);\n    wakeup_proc(proc);'
+        wake = '    set_links(proc);\n'
         for anchor in (hook, launch, wake):
             assert code.count(anchor) == 1
         code = code.replace(hook, WORKER.replace('WORK', work) + setup + hook)
-        code = code.replace(wake, '    set_links(proc);\n' + before_wakeup + '    wakeup_proc(proc);')
+        code = code.replace(wake, wake + before_wakeup)
         proc.write_text(code.replace(launch, LAUNCH))
         subprocess.run(['make', '-j4', 'DEFS=-DTEST_' + policy], cwd=root,
                        check=True, stdout=subprocess.DEVNULL)

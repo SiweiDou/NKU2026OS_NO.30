@@ -46,6 +46,12 @@ struct run_queue
     skew_heap_entry_t *lab6_run_pool;
 };
 
+#ifdef SCHED_BENCH
+void sched_benchmark(void);
+void bench_tick(void);
+void bench_switch_in(struct proc_struct *next);
+#endif
+
 void sched_init(void);
 void wakeup_proc(struct proc_struct *proc);
 void schedule(void);

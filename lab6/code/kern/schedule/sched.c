@@ -36,6 +36,9 @@ sched_class_pick_next(void)
 
 void sched_class_proc_tick(struct proc_struct *proc)
 {
+#ifdef SCHED_BENCH
+    bench_tick();
+#endif
     if (proc != idleproc)
     {
         sched_class->proc_tick(rq, proc);
@@ -52,13 +55,15 @@ void sched_init(void)
 {
     list_init(&timer_list);
 
-#if defined(TEST_FIFO) && defined(TEST_SJF)
+#if defined(TEST_FIFO) + defined(TEST_SJF) + defined(TEST_RR) > 1
 #error "Select only one scheduling policy"
 #endif
 #if defined(TEST_FIFO)
     sched_class = &fifo_sched_class;
 #elif defined(TEST_SJF)
     sched_class = &sjf_sched_class;
+#elif defined(TEST_RR)
+    sched_class = &default_sched_class;
 #else
     sched_class = &stride_sched_class;
 #endif
@@ -118,6 +123,9 @@ void schedule(void)
     next->runs++;
     if (next != current)
     {
+#ifdef SCHED_BENCH
+        bench_switch_in(next);
+#endif
         proc_run(next);
     }
     local_intr_restore(intr_flag);
