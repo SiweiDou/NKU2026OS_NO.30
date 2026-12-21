@@ -51,6 +51,7 @@ gettime_msec(void) {
     return (unsigned int)sys_gettime();
 }
 
+// 用户态封装：调用 SYS_lab6_set_priority 设置当前进程的优先级/权重（Lab 6）。
 void
 lab6_setpriority(uint32_t priority)
 {

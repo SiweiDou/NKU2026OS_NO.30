@@ -4,6 +4,13 @@
 #include <stdlib.h>
 
 #define TOTAL 5
+// Lab 6 优先级测试程序：
+//   1. 父进程先把自己的优先级设为 TOTAL + 1（6），然后 fork 出 TOTAL 个（5 个）子进程；
+//   2. 第 i 个子进程把自己的优先级设为 i + 1（1..5），随后不停忙循环累计 acc[i]；
+//   3. 每隔 4000 次循环检查一次全局时间，超过 MAX_TIME 毫秒就打印结果并退出；
+//   4. 父进程逐个 waitpid 回收，打印每个子进程的 acc，并按相对比例输出 sched result。
+// 在 RR 下各子进程的 acc 应大致相等（输出 1 1 1 1 1）；
+// 在 Stride 下应大致与权重成正比（观测足够久时输出 1 2 3 4 5）。
 /* to get enough accuracy, MAX_TIME (the running time of each process) should >1000 mseconds. */
 #define MAX_TIME  2000
 unsigned int acc[TOTAL];

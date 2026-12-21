@@ -3,6 +3,9 @@
 #include <string.h>
 #include <stdlib.h>
 
+// 多进程矩阵乘法压力测试（保留自前序实验，用于验证调度下多进程并发与资源回收）：
+// fork 出 total 个进程，每个进程按随机种子做若干次 10x10 矩阵乘法（work），
+// 中途调用 yield() 主动让出 CPU；父进程等待所有子进程结束后打印 matrix pass。
 #define MATSIZE     10
 
 static int mata[MATSIZE][MATSIZE];

@@ -83,6 +83,8 @@ void print_regs(struct pushregs *gpr)
 }
 
 //lab6 function1-2 2414067 update interrupt_handler
+// 中断处理入口：tf->cause 最高位为 1 表示中断，屏蔽最高位后的 cause 用于区分中断类型。
+// Lab 6 关注时钟中断分支（IRQ_S_TIMER），它是抢占式调度的驱动源。
 void interrupt_handler(struct trapframe *tf)
 {
     uintptr_t cause = tf->cause & ~((uintptr_t)1 << (__riscv_xlen - 1));
@@ -90,6 +92,13 @@ void interrupt_handler(struct trapframe *tf)
 
     switch (cause)
     {
+    // 时钟中断：
+    //   1. clock_set_next_event() 预约下一次定时器事件，保证 ticks 持续产生；
+    //   2. ++ticks 更新全局时钟计数（gettime_msec() 按 10ms/tick 换算）；
+    //   3. sched_class_proc_tick(current) 把节拍交给当前调度类：
+    //      RR/Stride/CFS 消耗时间片或更新虚拟时间，并按需置 need_resched；
+    //      真正的上下文切换发生在 trap() 返回用户态前的 need_resched 检查处。
+    // current 为 NULL 时（内核尚未创建进程）只更新时钟，不调用调度器。
     case IRQ_S_TIMER:
         clock_set_next_event();
         ++ticks;
@@ -179,6 +188,8 @@ void trap(struct trapframe *tf)
             {
                 do_exit(-E_KILLED);
             }
+            // Lab 6：need_resched 由调度类的 proc_tick（或 yield 等）置位，
+            // 在返回用户态前统一检查并调度，避免在任意内核代码点发生切换。
             if (current->need_resched)
             {
                 schedule();

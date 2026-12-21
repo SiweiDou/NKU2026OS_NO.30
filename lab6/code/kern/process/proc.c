@@ -120,6 +120,12 @@ static struct proc_struct *alloc_proc(void)
         list_init(&proc->list_link);
         list_init(&proc->hash_link);
 
+        // Lab 6：初始化调度相关字段，保证新进程在首次入队前处于确定的"未入队"状态。
+        //   rq = NULL、run_link 为空链表 => 不在任何运行队列；
+        //   time_slice = 0 => 入队时由调度类按 max_time_slice 初始化；
+        //   lab6_run_pool 初始化为孤立节点 => 之后可安全插入斜堆；
+        //   lab6_stride = 0、lab6_priority = 1 => Stride 的初始虚拟时间与默认权重；
+        // 扩展字段 expected_ticks 与 vruntime 已由函数开头的 memset 清零。
         // A new process owns neither a queue slot nor a time slice until wakeup.
         proc->rq = NULL;
         list_init(&proc->run_link);
@@ -606,6 +612,9 @@ int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
     hash_proc(proc);
     set_links(proc);
 #ifdef SCHED_BENCH
+    // 基准测试模式：从 initproc 创建的任务故意保持 PROC_SLEEPING 且不入队，
+    // 由 run_case() 在设置权重与 SJF 估计值后按时钟节拍统一放行，从而精确控制到达时刻。
+    // 其它情况（普通用户进程、init 线程本身）仍按常规立即唤醒入队。
     // The launcher sets estimates and releases workers at their arrival tick.
     if (current == initproc)
         proc->state = PROC_SLEEPING;
@@ -740,6 +749,7 @@ static int init_main(void *arg)
 {
     kmalloc_trim();
     size_t free_before = nr_free_pages(), heap_before = kallocated();
+    // 基准测试模式：init 直接运行调度器基准测试，而不是启动 priority 用户程序。
 #ifdef SCHED_BENCH
     sched_benchmark();
 #else
@@ -780,6 +790,9 @@ void proc_init(void)
     set_proc_name(initproc, "init");
 }
 
+// Lab 6：设置当前进程的优先级（权重），由 sys_lab6_set_priority 系统调用进入。
+// priority 为 0 时按最低权重 1 处理，避免 Stride/CFS 中出现除零或步长为 0。
+// 打印 "set priority to N" 既便于观察 priority 程序的输出，也是 grade.sh 检查的文本。
 // For lab6, set the process's priority (bigger value will get more CPU time)
 void lab6_set_priority(uint32_t priority)
 {

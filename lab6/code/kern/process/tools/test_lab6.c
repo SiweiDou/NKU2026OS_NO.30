@@ -1,3 +1,7 @@
+// Lab 6 调度器自测单元（不属于内核正常编译范围，位于 kern/process/tools/）。
+// 使用方式：tools/inject.py 把本文件内容注入 sched.c 的 sched_init() 末尾，
+// 使内核启动时在初始化完调度器后立即运行这两个测试函数，
+// 用断言检查 RR 与 Stride 调度类是否完整实现（结果打印 [Test ...] PASS）。
 #include <defs.h>
 #include <assert.h>
 #include <proc.h>
@@ -6,11 +10,19 @@
 #include <string.h>
 #include <default_sched.h>
 
+// 测试通过时的输出助手（grade/人工观察用）。
 static void lab6_pass(const char *name)
 {
     cprintf("[Test %s] PASS\n", name);
 }
 
+// 测试 RR 调度类：分步校验
+//   1. 接口指针齐全且名称为 "RR_scheduler"；
+//   2. init 后队列为空、max_time_slice 被设置为 MAX_TIME_SLICE；
+//   3. 入队时 time_slice == 0 的进程被补满为 MAX_TIME_SLICE，proc_num 递增；
+//   4. pick_next 返回队列中的唯一进程；
+//   5. time_slice 为 1 时 proc_tick 把它减到 0 并置 need_resched；
+//   6. dequeue 后队列恢复为空。
 // Test RR Scheduler (Function 2)
 void test_lab6_rr_scheduler(void)
 {
@@ -58,6 +70,13 @@ void test_lab6_rr_scheduler(void)
     lab6_pass("RR Scheduler");
 }
 
+// 测试 Stride 调度类：分步校验
+//   1. 接口指针齐全且名称为 "stride_scheduler"；
+//   2. init 后队列为空、斜堆根 lab6_run_pool == NULL；
+//   3. enqueue 之后斜堆根非空、proc_num 正确递增；
+//   4. pick_next 返回 stride 更小的 pid 101，并为其累加步长（lab6_stride > 0）；
+//   5. proc_tick 在 time_slice 为 1 时减到 0 并置 need_resched；
+//   6. 依次 dequeue 后 proc_num 递减、最终斜堆根恢复为 NULL。
 // Test Stride Scheduler (Function 3)
 void test_lab6_stride_scheduler(void)
 {

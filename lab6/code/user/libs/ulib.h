@@ -32,6 +32,7 @@ int kill(int pid);
 int getpid(void);
 void print_pgdir(void);
 unsigned int gettime_msec(void);
+// 设置当前进程的调度优先级/权重（Lab 6，对应 SYS_lab6_set_priority）。
 void lab6_setpriority(uint32_t priority);
 
 #endif /* !__USER_LIBS_ULIB_H__ */

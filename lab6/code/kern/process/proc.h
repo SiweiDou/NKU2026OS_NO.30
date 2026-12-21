@@ -59,6 +59,15 @@ struct proc_struct
     int exit_code;                          // exit code (be sent to parent proc)
     uint32_t wait_state;                    // waiting state
     struct proc_struct *cptr, *yptr, *optr; // relations between processes
+    // ---- Lab 6 调度相关字段 ----
+    // rq        : 进程当前所在的运行队列；NULL 表示不在就绪队列中（正在运行、睡眠或未入队）
+    // run_link  : 挂入 run_list 环形链表的节点，未入队时应为空链表
+    // time_slice: 剩余时间片（tick），入队时若无效（<=0）或超过上限由调度类重置为 max_time_slice
+    // lab6_run_pool: Stride 调度器中该进程在斜堆里的节点，未入堆时 left/right/parent 均为 NULL
+    // lab6_stride   : Stride 的累计虚拟时间（uint32_t 允许回绕，比较时需做溢出安全处理）
+    // lab6_priority : 优先级/权重，越大获得 CPU 越多；0 在调度器中按 1 处理
+    // expected_ticks: SJF 扩展使用的运行时间估计（tick），0 表示未知
+    // vruntime       : CFS 扩展使用的按权重归一化虚拟运行时间
     struct run_queue *rq;                   // running queue contains Process
     list_entry_t run_link;                  // the entry linked in run queue
     int time_slice;                         // time slice for occupying the CPU
@@ -87,6 +96,8 @@ char *set_proc_name(struct proc_struct *proc, const char *name);
 char *get_proc_name(struct proc_struct *proc);
 void cpu_idle(void) __attribute__((noreturn));
 
+// 设置当前进程的调度优先级（权重）：用户态经由 SYS_lab6_set_priority 间接调用。
+// priority == 0 时按最低权重 1 处理；Stride/CFS 用它计算步长/虚拟时间增量。
 // For lab6, set the process's priority (bigger value will get more CPU time)
 void lab6_set_priority(uint32_t priority);
 

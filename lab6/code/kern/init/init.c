@@ -37,6 +37,9 @@ int kern_init(void)
     idt_init(); // init interrupt descriptor table
 
     vmm_init(); // init virtual memory management
+    // Lab 6：调度器必须在 proc_init() 之前初始化——proc_init() 会创建 idle/init 线程，
+    // 它们的入队与唤醒都依赖已就绪的调度类和运行队列；此时还没有任何进程，
+    // sched_init() 只负责选定调度类并初始化空的全局运行队列。
     sched_init();
     proc_init(); // init process table
 

@@ -48,9 +48,13 @@ static int sys_pgdir(uint64_t a[])
     return 0;
 }
 
+// Lab 6：返回自启动以来经过的毫秒数（时钟中断每 tick 约 10ms）。
 static int sys_gettime(uint64_t arg[]){
     return (int)ticks*10;
 }
+// Lab 6 新增系统调用 SYS_lab6_set_priority：从用户态（ulib 的 lab6_setpriority）
+// 传入优先级/权重，转交 lab6_set_priority() 修改当前进程的 PCB 字段。
+// 参数 arg[0] 是用户传入的 priority；恒返回 0。
 static int sys_lab6_set_priority(uint64_t arg[]){
     uint64_t priority = (uint64_t)arg[0];
     lab6_set_priority(priority);
